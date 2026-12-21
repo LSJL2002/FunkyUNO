@@ -352,6 +352,17 @@ def player_chip(w, h, text=None):
     return s
 
 
+def chip_plain(w, h):
+    """Dark pill with no icon: 9-slice friendly (corners = the round ends), so it can be any size."""
+    sw = 4
+    pad = sw / 2 + 1
+    bh = h - 2 * pad
+    r = min(26, bh / 2)
+    s = f'<path d="{rr(pad, pad, w - 2 * pad, bh, r)}" fill="{DARK}" stroke="{OUT}" stroke-width="{sw}"/>'
+    s += f'<path d="{rr(pad + 8, pad + 5, w - 2 * pad - 16, 14, 7)}" fill="#fff" opacity="0.12"/>'
+    return s
+
+
 def small_icon(size, name, fill):
     return icon(name, size / 2, size / 2, size * 0.86, fill=fill, ow=12)
 
@@ -634,6 +645,7 @@ def build_registry():
     for c in ("green", "orange", "red", "blue", "purple", "gray"):
         add("RoomPanel", f"badge_{c}", 128, 52, badge(128, 52, c), (28, 26, 28, 22))
     add("RoomPanel", "player_chip", 160, 56, player_chip(160, 56), (60, 22, 30, 22))
+    add("RoomPanel", "chip_plain", 128, 64, chip_plain(128, 64), (30, 30, 30, 30))
     add("RoomPanel", "icon_lock", 64, 64, small_icon(64, "lock", PAL["yellow"][1]))
     add("RoomPanel", "icon_crown", 64, 64, small_icon(64, "crown", PAL["yellow"][1]))
     add("RoomPanel", "icon_people", 64, 64, small_icon(64, "people", "#fff"))
@@ -781,8 +793,15 @@ def main():
     TMP_DIR.mkdir(parents=True, exist_ok=True)
     PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
 
+    # python generate_ui.py --only chip_plain,icon_people  -> render just those sprites
+    only = None
+    if "--only" in sys.argv:
+        only = set(sys.argv[sys.argv.index("--only") + 1].split(","))
+
     jobs = []
     for a in ASSETS:
+        if only and a["name"] not in only:
+            continue
         svg_path = SVG_DIR / a["cat"] / f"{a['name']}.svg"
         svg_path.parent.mkdir(parents=True, exist_ok=True)
         svg_path.write_text(a["svg"], encoding="utf-8")
@@ -791,7 +810,7 @@ def main():
                 ("lobby_mockup", lobby_mockup(), 1920, 1080),
                 ("room_panel_mockup", room_panel_mockup(), 1400, 360),
                 ("augment_choice_mockup", augment_mockup(), 1920, 1080)]
-    for name, svg, w, h in previews:
+    for name, svg, w, h in ([] if only else previews):
         (SVG_DIR / "Previews").mkdir(parents=True, exist_ok=True)
         (SVG_DIR / "Previews" / f"{name}.svg").write_text(svg, encoding="utf-8")
         jobs.append((svg, w, h, PREVIEW_DIR / f"{name}.png", "preview"))
@@ -806,8 +825,11 @@ def main():
     with ThreadPoolExecutor(max_workers=6) as ex:
         for i, p in enumerate(ex.map(run, jobs), 1):
             print(f"[{i}/{len(jobs)}] {p.relative_to(ROOT)}")
-    contact_sheet(chrome)
     shutil.rmtree(TMP_DIR, ignore_errors=True)
+    if only:
+        print(f"done: {len(jobs)} sprites")
+        return
+    contact_sheet(chrome)
 
     # README with the slice table
     lines = ["# FunkyUNO UI sprites", "",
