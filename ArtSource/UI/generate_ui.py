@@ -29,7 +29,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SVG_DIR = HERE / "svg"
 PREVIEW_DIR = HERE / "previews"
-PNG_DIR = ROOT / "Assets" / "Art" / "UI"
+PNG_DIR = ROOT / "Assets" / "3.Art" / "UI"
 TMP_DIR = HERE / ".render_tmp"
 
 CHROME_CANDIDATES = [
