@@ -2,5 +2,4 @@
   <Project Path="Fusion.Unity.csproj" />
   <Project Path="Photon.Realtime.csproj" />
   <Project Path="Assembly-CSharp.csproj" />
-  <Project Path="Assembly-CSharp-Editor.csproj" />
 </Solution>
