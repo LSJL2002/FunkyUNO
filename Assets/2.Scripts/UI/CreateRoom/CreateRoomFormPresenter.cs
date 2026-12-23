@@ -14,6 +14,8 @@ public class CreateRoomFormPresenter : MonoBehaviour
     {
         view.MinusClicked += OnMinus;
         view.PlusClicked += OnPlus;
+        view.PlusRoundsClicked += OnPlusRounds;
+        view.MinusRoundsClicked += OnMinusRounds;
         view.PrivacyClicked += OnPrivacy;
         view.CreateClicked += OnCreate;
 
@@ -21,7 +23,7 @@ public class CreateRoomFormPresenter : MonoBehaviour
         view.SetLimits(CreateRoomFormModel.MaxRoomNameLength, CreateRoomFormModel.MaxPasswordLength);
         view.SetRoomName(DefaultRoomName());
         view.ClearPassword();
-        view.SetFeedback("");
+        ShowStatus("", isError: false, busy: false);
         Refresh();
     }
 
@@ -29,12 +31,23 @@ public class CreateRoomFormPresenter : MonoBehaviour
     {
         view.MinusClicked -= OnMinus;
         view.PlusClicked -= OnPlus;
+        view.PlusRoundsClicked -= OnPlusRounds;
+        view.MinusRoundsClicked -= OnMinusRounds;
         view.PrivacyClicked -= OnPrivacy;
         view.CreateClicked -= OnCreate;
     }
 
-    private void OnMinus() { model.Decrease(); Refresh(); }
-    private void OnPlus() { model.Increase(); Refresh(); }
+    /// <summary>Show progress or an error from outside the form, and block CREATE while busy.</summary>
+    public void ShowStatus(string message, bool isError, bool busy)
+    {
+        view.SetFeedback(message, isError);
+        view.SetBusy(busy);
+    }
+
+    private void OnMinus() { model.DecreasePlayers(); Refresh(); }
+    private void OnPlus() { model.IncreasePlayers(); Refresh(); }
+    private void OnMinusRounds() { model.DecreaseRounds(); Refresh(); }
+    private void OnPlusRounds() { model.IncreaseRounds(); Refresh(); }
 
     private void OnPrivacy(bool isPrivate)
     {
@@ -60,7 +73,8 @@ public class CreateRoomFormPresenter : MonoBehaviour
 
     private void Refresh()
     {
-        view.SetPlayerCount(model.PlayerCount, model.CanDecrease, model.CanIncrease);
+        view.SetPlayerCount(model.PlayerCount, model.CanDecreasePlayers, model.CanIncreasePlayers);
+        view.SetRoundCount(model.RoundCount, model.CanDecreaseRounds, model.CanIncreaseRounds); 
         view.SetPrivate(model.IsPrivate);
     }
 

@@ -12,6 +12,10 @@ public class CreateRoomFormView : MonoBehaviour
     [SerializeField] private TMP_Text playerCountText;
     [SerializeField] private Button minusButton;
     [SerializeField] private Button plusButton;
+    [Header ("Rounds")]
+    [SerializeField] private TMP_Text roundCountText;
+    [SerializeField] private Button minusRoundsButton;
+    [SerializeField] private Button plusRoundsButton;
 
     [Header("Public / Private")]
     [SerializeField] private Button publicButton;
@@ -30,6 +34,8 @@ public class CreateRoomFormView : MonoBehaviour
 
     public event Action MinusClicked;
     public event Action PlusClicked;
+    public event Action MinusRoundsClicked;
+    public event Action PlusRoundsClicked;
     public event Action<bool> PrivacyClicked; // true = private
     public event Action CreateClicked;
 
@@ -40,6 +46,8 @@ public class CreateRoomFormView : MonoBehaviour
     {
         minusButton.onClick.AddListener(() => MinusClicked?.Invoke());
         plusButton.onClick.AddListener(() => PlusClicked?.Invoke());
+        minusRoundsButton.onClick.AddListener(() => MinusRoundsClicked?.Invoke());
+        plusRoundsButton.onClick.AddListener(() => PlusRoundsClicked?.Invoke());
         publicButton.onClick.AddListener(() => PrivacyClicked?.Invoke(false));
         privateButton.onClick.AddListener(() => PrivacyClicked?.Invoke(true));
         createButton.onClick.AddListener(() => CreateClicked?.Invoke());
@@ -63,12 +71,21 @@ public class CreateRoomFormView : MonoBehaviour
         plusButton.interactable = canIncrease;
     }
 
+    public void SetRoundCount(int count, bool canDecrease, bool canIncrease)
+    {
+        roundCountText.text = count.ToString();
+        minusRoundsButton.interactable = canDecrease;
+        plusRoundsButton.interactable = canIncrease;
+    }
+
     public void SetPrivate(bool isPrivate)
     {
         ((Image)publicButton.targetGraphic).sprite = isPrivate ? unselectedSprite : publicSelectedSprite;
         ((Image)privateButton.targetGraphic).sprite = isPrivate ? privateSelectedSprite : unselectedSprite;
         passwordRow.SetActive(isPrivate);
     }
+
+    public void SetBusy(bool busy) => createButton.interactable = !busy;
 
     public void SetFeedback(string message, bool isError = true)
     {

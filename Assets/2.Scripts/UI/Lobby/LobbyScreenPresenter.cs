@@ -7,6 +7,7 @@ public enum LobbyScreenType
     JoinRoomScreen,
     SettingsScreen,
     VolumeScreen,
+    WaitingRoomScreen,
 }
 
 public class LobbyScreenPresenter : MonoBehaviour

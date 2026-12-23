@@ -1,21 +1,27 @@
 using System;
 using System.Collections.Generic;
-using System.Text;
 using System.Threading.Tasks;
 using Fusion;
 using Fusion.Sockets;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
+/// <summary>
+/// Connection to Photon: the lobby (room list), creating/joining/leaving rooms, and sending messages.
+/// Uses Shared mode, because Host mode isn't supported in web builds.
+/// Who is in the room, chat, kicking etc. is handled by RoomSession on the same object.
+/// </summary>
+[RequireComponent(typeof(RoomSession))]
 public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
 {
     public static NetworkManager Instance { get; private set; }
     const string PropLocked = "lk";
     const string PropHostName = "hn";
-    const int MaxPasswordBytes = 100;
+    const string PropRoomName = "rn";
+    const string PropMaxPlayers = "mp";
+    const string PropRounds = "rd";
 
     [Header("Rooms")]
-    [SerializeField, Range(2, 10)] int defaultMaxPlayers = 4;
     [Tooltip("Join the lobby automatically on start so the room list fills in.")]
     [SerializeField] bool joinLobbyOnStart = true;
 
@@ -28,7 +34,8 @@ public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
 
     public NetworkRunner Runner { get; private set; }
     public NetworkState State { get; private set; } = NetworkState.Offline;
-    public bool IsHost => Runner != null && Runner.IsServer;
+    public RoomSession Room { get; private set; }
+    public int LocalPlayerId => Runner != null ? Runner.LocalPlayer.PlayerId : -1;
     public bool InRoom => State == NetworkState.InRoom;
     public IReadOnlyList<LobbyRoom> Rooms => _rooms;
 
@@ -36,17 +43,19 @@ public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
     public event Action<IReadOnlyList<LobbyRoom>> RoomListUpdated;
     /// <summary>State changed: Offline / ConnectingToLobby / InLobby / JoiningRoom / InRoom.</summary>
     public event Action<NetworkState> StateChanged;
-    /// <summary>A player (including you) entered the room.</summary>
-    public event Action<PlayerRef> PlayerJoined;
-    /// <summary>A player left the room.</summary>
-    public event Action<PlayerRef> PlayerLeft;
+    /// <summary>A player disconnected from the room (player id).</summary>
+    public event Action<int> PlayerLeft;
+    /// <summary>
+    /// Data from another player in the room. It has no sender: in Shared mode Fusion reports the receiver
+    /// instead, so RoomSession writes the sender's id inside the message.
+    /// </summary>
+    public event Action<byte[]> MessageReceived;
     /// <summary>You left or were removed from a room. The string is a message you can show.</summary>
     public event Action<string> RoomLeft;
     /// <summary>Something failed (create/join/lobby). The string is a message you can show.</summary>
     public event Action<string> Error;
 
     readonly List<LobbyRoom> _rooms = new List<LobbyRoom>();
-    string _roomPassword;      // only set on the host
     bool _leavingOnPurpose;
 
     void Awake()
@@ -57,6 +66,7 @@ public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
             return;
         }
         Instance = this;
+        Room = GetComponent<RoomSession>();
         DontDestroyOnLoad(gameObject);
     }
 
@@ -77,7 +87,7 @@ public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
 
         CreateRunner();
         SetState(NetworkState.ConnectingToLobby);
-        var result = await Runner.JoinSessionLobby(SessionLobby.ClientServer);
+        var result = await Runner.JoinSessionLobby(SessionLobby.Shared);
         if (!result.Ok)
         {
             Fail("Couldn't connect to the lobby: " + Describe(result.ShutdownReason));
@@ -89,49 +99,72 @@ public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
         return true;
     }
 
-    /// <summary>Create a room and become its host. Leave password empty for an open room.</summary>
-    public async Task<bool> CreateRoom(string roomName, int maxPlayers = 0, string password = null)
+    /// <summary>Create a room. Use RoomSession.Create, which also sets up the player list.</summary>
+    public async Task<bool> CreateRoom(CreateRoomRequest request)
     {
-        roomName = roomName?.Trim();
-        if (string.IsNullOrEmpty(roomName)) { Fail("Enter a room name."); return false; }
         if (!CanStart()) return false;
-        if (password != null && Encoding.UTF8.GetByteCount(password) > MaxPasswordBytes)
-        {
-            Fail("That password is too long.");
-            return false;
-        }
-
-        _roomPassword = string.IsNullOrEmpty(password) ? null : password;
-        var props = new Dictionary<string, SessionProperty>
-        {
-            [PropLocked] = _roomPassword != null,
-            [PropHostName] = PlayerName,
-        };
-
         return await StartSession(new StartGameArgs
         {
-            GameMode = GameMode.Host,
-            SessionName = roomName,
-            PlayerCount = maxPlayers > 0 ? maxPlayers : defaultMaxPlayers,
-            SessionProperties = props,
+            GameMode = GameMode.Shared,
+            // A unique id, so two rooms can have the same visible name without players landing in the wrong one.
+            SessionName = Guid.NewGuid().ToString("N"),
+            // Photon can't resize a room later, so make it as big as allowed; RoomSession enforces the owner's limit.
+            PlayerCount = CreateRoomFormModel.MaxPlayers,
+            SessionProperties = new Dictionary<string, SessionProperty>
+            {
+                [PropRoomName] = request.RoomName,
+                [PropHostName] = PlayerName,
+                [PropLocked] = request.IsPrivate,
+                [PropMaxPlayers] = request.MaxPlayers,
+                [PropRounds] = request.MaxRounds,
+            },
+            EnableClientSessionCreation = true,
             IsVisible = true,
             IsOpen = true,
         });
     }
 
-    /// Join a room by name (e.g. from the room list). Pass the password for locked rooms.
-    public async Task<bool> JoinRoom(string roomName, string password = null)
+    /// <summary>Connect to an existing room. Use RoomSession.Join, which also asks the owner to let you in.</summary>
+    public async Task<bool> JoinRoom(string roomId)
     {
-        if (string.IsNullOrEmpty(roomName)) { Fail("Pick a room to join."); return false; }
+        if (string.IsNullOrEmpty(roomId)) { Fail("Pick a room to join."); return false; }
         if (!CanStart()) return false;
-
-        _roomPassword = null;
         return await StartSession(new StartGameArgs
         {
-            GameMode = GameMode.Client,
-            SessionName = roomName,
-            ConnectionToken = string.IsNullOrEmpty(password) ? null : Encoding.UTF8.GetBytes(password),
+            GameMode = GameMode.Shared,
+            SessionName = roomId,
+            EnableClientSessionCreation = false, // fail if the room is gone, don't make a new empty one
         });
+    }
+
+    /// <summary>Owner: update what the room list shows, and stop new players joining while it's full.</summary>
+    public void UpdateRoomInfo(int maxPlayers, int rounds, bool isOpen)
+    {
+        if (!InRoom || Runner == null || !Runner.SessionInfo.IsValid) return;
+        Runner.SessionInfo.UpdateCustomProperties(new Dictionary<string, SessionProperty>
+        {
+            [PropMaxPlayers] = maxPlayers,
+            [PropRounds] = rounds,
+        });
+        if (Runner.SessionInfo.IsOpen != isOpen) Runner.SessionInfo.IsOpen = isOpen;
+    }
+
+    /// <summary>Send data to one player in the room.</summary>
+    public void SendTo(int playerId, byte[] data)
+    {
+        if (!InRoom || Runner == null) return;
+        foreach (PlayerRef player in Runner.ActivePlayers)
+            if (player.PlayerId == playerId && player != Runner.LocalPlayer)
+                Runner.SendReliableDataToPlayer(player, default, data);
+    }
+
+    /// <summary>Send data to everyone else in the room.</summary>
+    public void SendToOthers(byte[] data)
+    {
+        if (!InRoom || Runner == null) return;
+        foreach (PlayerRef player in Runner.ActivePlayers)
+            if (player != Runner.LocalPlayer)
+                Runner.SendReliableDataToPlayer(player, default, data);
     }
 
     ///Leave the current room and go back to the lobby room list.
@@ -143,10 +176,10 @@ public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
         // OnShutdown cleans up and rejoins the lobby.
     }
 
-    ///Host only: load the game scene for everyone in the room.
+    /// <summary>Owner only: load the game scene for everyone in the room.</summary>
     public void StartMatch(string gameSceneName)
     {
-        if (!IsHost) { Debug.LogWarning("[Network] Only the host can start the match."); return; }
+        if (Runner == null || !Runner.IsSharedModeMasterClient) { Debug.LogWarning("[Network] Only the owner can start the match."); return; }
         int index = SceneUtility.GetBuildIndexByScenePath(gameSceneName);
         if (index < 0)
         {
@@ -165,6 +198,9 @@ public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
 
     async Task<bool> StartSession(StartGameArgs args)
     {
+        // Still connecting to the lobby? Wait for that first, the runner can only do one thing at a time.
+        while (State == NetworkState.ConnectingToLobby) await Awaitable.NextFrameAsync();
+
         // Re-use the lobby runner so the room list connection hands over smoothly.
         if (Runner == null) CreateRunner();
         args.SceneManager = Runner.GetComponent<NetworkSceneManagerDefault>();
@@ -173,7 +209,7 @@ public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
         var result = await Runner.StartGame(args);
         if (!result.Ok)
         {
-            Fail(Describe(result.ShutdownReason, args.GameMode == GameMode.Client));
+            Fail(Describe(result.ShutdownReason));
             // A failed start leaves the runner unusable: throw it away and go back to the room list.
             await DestroyRunner();
             SetState(NetworkState.Offline);
@@ -194,7 +230,6 @@ public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
         go.transform.SetParent(transform, false);
         Runner = go.AddComponent<NetworkRunner>();
         go.AddComponent<NetworkSceneManagerDefault>();
-        Runner.ProvideInput = true;
         Runner.AddCallbacks(this);
     }
 
@@ -222,7 +257,7 @@ public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
         Error?.Invoke(message);
     }
 
-    static string Describe(ShutdownReason reason, bool joining = false)
+    static string Describe(ShutdownReason reason)
     {
         switch (reason)
         {
@@ -231,8 +266,8 @@ public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
             case ShutdownReason.GameIsFull: return "That room is full.";
             case ShutdownReason.GameClosed: return "That room is closed.";
             case ShutdownReason.GameIdAlreadyExists: return "A room with that name already exists.";
-            case ShutdownReason.ConnectionRefused: return joining ? "Wrong password." : "Connection refused.";
-            case ShutdownReason.DisconnectedByPluginLogic: return "The host closed the room.";
+            case ShutdownReason.ConnectionRefused: return "Connection refused.";
+            case ShutdownReason.DisconnectedByPluginLogic: return "Disconnected from the room.";
             case ShutdownReason.ConnectionTimeout:
             case ShutdownReason.OperationTimeout:
             case ShutdownReason.PhotonCloudTimeout: return "Connection timed out.";
@@ -244,9 +279,11 @@ public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
 
     static LobbyRoom ToLobbyRoom(SessionInfo s)
     {
+        string Text(string key) => s.Properties != null && s.Properties.TryGetValue(key, out var v) && v.IsString ? (string)v : "";
+        int Number(string key, int fallback) => s.Properties != null && s.Properties.TryGetValue(key, out var v) && v.IsInt ? (int)v : fallback;
         bool locked = s.Properties != null && s.Properties.TryGetValue(PropLocked, out var lk) && lk.IsBool && (bool)lk;
-        string host = s.Properties != null && s.Properties.TryGetValue(PropHostName, out var hn) && hn.IsString ? (string)hn : "";
-        return new LobbyRoom(s.Name, host, s.PlayerCount, s.MaxPlayers, s.IsOpen, locked);
+        return new LobbyRoom(s.Name, Text(PropRoomName), Text(PropHostName), s.PlayerCount,
+            Number(PropMaxPlayers, s.MaxPlayers), Number(PropRounds, 0), s.IsOpen, locked);
     }
 
     // ------------------------------------------------------------------ Fusion callbacks
@@ -258,16 +295,15 @@ public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
         RoomListUpdated?.Invoke(_rooms);
     }
 
-    public void OnConnectRequest(NetworkRunner runner, NetworkRunnerCallbackArgs.ConnectRequest request, byte[] token)
+    public void OnPlayerLeft(NetworkRunner runner, PlayerRef player)
     {
-        if (_roomPassword == null) { request.Accept(); return; }
-        string given = token != null ? Encoding.UTF8.GetString(token) : "";
-        if (given == _roomPassword) request.Accept();
-        else request.Refuse();
+        if (runner == Runner) PlayerLeft?.Invoke(player.PlayerId);
     }
 
-    public void OnPlayerJoined(NetworkRunner runner, PlayerRef player) => PlayerJoined?.Invoke(player);
-    public void OnPlayerLeft(NetworkRunner runner, PlayerRef player) => PlayerLeft?.Invoke(player);
+    public void OnReliableDataReceived(NetworkRunner runner, PlayerRef player, ReliableKey key, ReadOnlySpan<byte> data)
+    {
+        if (runner == Runner) MessageReceived?.Invoke(data.ToArray());
+    }
 
     public async void OnShutdown(NetworkRunner runner, ShutdownReason shutdownReason)
     {
@@ -275,7 +311,6 @@ public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
         bool wasInRoom = State == NetworkState.InRoom;
         bool onPurpose = _leavingOnPurpose;
         _leavingOnPurpose = false;
-        _roomPassword = null;
         Runner = null;
         _rooms.Clear();
         SetState(NetworkState.Offline);
@@ -304,7 +339,8 @@ public class NetworkManager : MonoBehaviour, INetworkRunnerCallbacks
     public void OnObjectEnterAOI(NetworkRunner runner, NetworkObject obj, PlayerRef player) { }
     public void OnCustomAuthenticationResponse(NetworkRunner runner, Dictionary<string, object> data) { }
     public void OnHostMigration(NetworkRunner runner, HostMigrationToken hostMigrationToken) { }
-    public void OnReliableDataReceived(NetworkRunner runner, PlayerRef player, ReliableKey key, ReadOnlySpan<byte> data) { }
+    public void OnPlayerJoined(NetworkRunner runner, PlayerRef player) { }
+    public void OnConnectRequest(NetworkRunner runner, NetworkRunnerCallbackArgs.ConnectRequest request, byte[] token) { }
     public void OnReliableDataProgress(NetworkRunner runner, PlayerRef player, ReliableKey key, float progress) { }
     public void OnSceneLoadDone(NetworkRunner runner) { }
     public void OnSceneLoadStart(NetworkRunner runner) { }
@@ -322,22 +358,26 @@ public enum NetworkState
 ///What the lobby UI needs to draw one room row.
 public readonly struct LobbyRoom
 {
+    public readonly string Id;   // Photon's session name (unique); Name is what players see
     public readonly string Name;
     public readonly string HostName;
     public readonly int PlayerCount;
     public readonly int MaxPlayers;
+    public readonly int Rounds;
     public readonly bool IsOpen;
     public readonly bool IsLocked;
 
     public bool IsFull => PlayerCount >= MaxPlayers;
     public bool CanJoin => IsOpen && !IsFull;
 
-    public LobbyRoom(string name, string hostName, int playerCount, int maxPlayers, bool isOpen, bool isLocked)
+    public LobbyRoom(string id, string name, string hostName, int playerCount, int maxPlayers, int rounds, bool isOpen, bool isLocked)
     {
+        Id = id;
         Name = name;
         HostName = hostName;
         PlayerCount = playerCount;
         MaxPlayers = maxPlayers;
+        Rounds = rounds;
         IsOpen = isOpen;
         IsLocked = isLocked;
     }
